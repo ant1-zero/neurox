@@ -1,10 +1,13 @@
+import time
+
 import streamlit as st
 from google import genai
 from google.genai import types
 
 st.set_page_config(page_title="NEUROX", page_icon="🧠")
 
-MODEL = "gemini-3.8-flash"  # если будет ошибка модели, возьмите актуальное имя в Google AI Studio
+# Основная модель + запасные на случай перегрузки (503) или недоступности
+MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
 
 SYSTEM_PROMPT = (
     "Ты — NEUROX, умный учебный помощник для школьников и студентов. "
@@ -16,6 +19,28 @@ SYSTEM_PROMPT = (
 )
 
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+
+
+def generate_answer(contents):
+    """Пробует модели по очереди и повторяет запрос при временной перегрузке (503)."""
+    last_error = None
+    for model in MODELS:
+        for attempt in range(3):
+            try:
+                resp = client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+                )
+                return resp.text
+            except Exception as e:
+                last_error = e
+                text = str(e)
+                if "503" in text or "UNAVAILABLE" in text:
+                    time.sleep(2 * (attempt + 1))  # пауза 2с, 4с, 6с и повтор
+                    continue
+                break  # другая ошибка — сразу пробуем следующую модель
+    raise last_error
 
 st.title("🧠 NEUROX")
 st.caption("ИИ-помощник для учёбы: задай вопрос и получи понятное объяснение")
@@ -45,12 +70,7 @@ if question:
     with st.chat_message("assistant"):
         with st.spinner("NEUROX думает..."):
             try:
-                resp = client.models.generate_content(
-                    model=MODEL,
-                    contents=contents,
-                    config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
-                )
-                answer = resp.text
+                answer = generate_answer(contents)
             except Exception as e:
                 answer = f"Ошибка: {e}"
         st.markdown(answer)
