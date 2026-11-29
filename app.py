@@ -7,7 +7,7 @@ from google.genai import types
 st.set_page_config(page_title="NEUROX", page_icon="🧠")
 
 # Основная модель + запасные на случай перегрузки (503) или недоступности
-MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 SYSTEM_PROMPT = (
     "Ты — NEUROX, умный учебный помощник для школьников и студентов. "
