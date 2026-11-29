@@ -4,7 +4,7 @@ from google.genai import types
 
 st.set_page_config(page_title="NEUROX", page_icon="🧠")
 
-MODEL = "gemini-2.5-flash"  # если будет ошибка модели, возьмите актуальное имя в Google AI Studio
+MODEL = "gemini-3.8-flash"  # если будет ошибка модели, возьмите актуальное имя в Google AI Studio
 
 SYSTEM_PROMPT = (
     "Ты — NEUROX, умный учебный помощник для школьников и студентов. "
