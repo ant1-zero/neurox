@@ -18,7 +18,10 @@ SYSTEM_PROMPT = (
     "Отвечай на том языке, на котором задан вопрос."
 )
 
-client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+client = genai.Client(
+    api_key=st.secrets["GEMINI_API_KEY"],
+    http_options=types.HttpOptions(timeout=60000), 
+)
 
 
 def generate_answer(contents):
