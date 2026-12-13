@@ -1,3 +1,4 @@
-.streamlit/secrets.toml
-.env
-__pycache__/
+streamlit
+google-genai
+python-pptx
+python-docx
