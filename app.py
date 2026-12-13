@@ -47,7 +47,10 @@ CONFIG_TOOLS = types.GenerateContentConfig(
     ],
 )
 CONFIG_JSON = types.GenerateContentConfig(
-    system_instruction="Ты помощник, который составляет учебные презентации. Отвечай только JSON.",
+    system_instruction=(
+        "Ты арт-директор и методист учебных презентаций. "
+        "Составляй структурированный, визуально разнообразный контент строго в формате JSON."
+    ),
     response_mime_type="application/json",
 )
 
@@ -142,7 +145,7 @@ def file_to_part(uploaded):
 
 
 def build_pptx(data):
-    """Собирает оформленную презентацию 16:9 из словаря {title, slides:[{title, bullets}]}."""
+    """Собирает современную презентацию 16:9 с адаптивной палитрой и 5 макетами."""
     import math
 
     from pptx import Presentation
@@ -152,39 +155,91 @@ def build_pptx(data):
     from pptx.oxml.ns import qn
     from pptx.util import Inches, Pt
 
-    # ---------- палитра, шрифт, сетка ----------
-    DARK, PINK, VIOLET = "1E1B3A", "F43F8E", "7C3AED"
-    LAVENDER, CARD, INK, MUTED = "C4B5FD", "F4F1FF", "1F2937", "6B7280"
-    FONT = "Calibri"
-    W, H = 13.333, 7.5          # размер слайда 16:9, дюймы
-    MX = 0.7                    # поля слева и справа
-    TOP, BOTTOM = 1.95, 6.65    # область контента по вертикали
+    # ---------- тематические палитры ----------
+    THEMES = {
+        "tech": {
+            "dark": "0F172A", "dark_card": "1E293B",
+            "primary": "2563EB", "accent": "06B6D4",
+            "bg": "F8FAFC", "card": "FFFFFF", "border": "E2E8F0",
+            "tint": "EFF6FF", "ink": "0F172A", "muted": "475569", "light_muted": "94A3B8",
+        },
+        "nature": {
+            "dark": "064E3B", "dark_card": "065F46",
+            "primary": "059669", "accent": "0D9488",
+            "bg": "F4FBF7", "card": "FFFFFF", "border": "D1FAE5",
+            "tint": "ECFDF5", "ink": "064E3B", "muted": "374151", "light_muted": "A7F3D0",
+        },
+        "history": {
+            "dark": "1C1917", "dark_card": "292524",
+            "primary": "B45309", "accent": "D97706",
+            "bg": "FAF8F5", "card": "FFFFFF", "border": "E7E5E4",
+            "tint": "FEF3C7", "ink": "1C1917", "muted": "57534E", "light_muted": "D6D3D1",
+        },
+        "royal": {
+            "dark": "1E1B4B", "dark_card": "312E81",
+            "primary": "4F46E5", "accent": "E11D48",
+            "bg": "F8F7FF", "card": "FFFFFF", "border": "E0E7FF",
+            "tint": "EEF2FF", "ink": "1E1B4B", "muted": "4B5563", "light_muted": "C7D2FE",
+        },
+        "crimson": {
+            "dark": "18181B", "dark_card": "27272A",
+            "primary": "DC2626", "accent": "EA580C",
+            "bg": "FAFAFA", "card": "FFFFFF", "border": "E4E4E7",
+            "tint": "FEF2F2", "ink": "18181B", "muted": "52525B", "light_muted": "A1A1AA",
+        },
+    }
+
+    theme_key = str(data.get("theme", "royal")).lower().strip()
+    T = THEMES.get(theme_key, THEMES["royal"])
+
+    FONT = "Segoe UI"
+    W, H = 13.333, 7.5
+    MX = 0.7
+    CW = W - 2 * MX
+    TOP, BOTTOM = 1.78, 6.68
     CH = BOTTOM - TOP
 
     def rgb(hex_color):
         return RGBColor.from_string(hex_color)
 
-    # ---------- подбор размера шрифта, чтобы текст не вылезал ----------
+    # ---------- расчёт кегля без выхода за рамки ----------
+    def estimate_lines(text, w, size):
+        if not text:
+            return 0
+        per_line = max(1, int(w * 72 / (size * 0.60)))
+        lines = 0
+        for raw_line in text.split("\n"):
+            lines += max(1, math.ceil(len(raw_line) / per_line))
+        return lines
+
     def fit(text, w, h, sizes):
         for s in sizes:
-            per_line = max(1, int(w * 72 / (s * 0.58)))
-            lines = max(1, math.ceil(len(text) / per_line))
-            if lines * s * 1.2 / 72 <= h:
+            lines = estimate_lines(text, w, s)
+            if lines * s * 1.25 / 72 <= h:
                 return s
         return sizes[-1]
 
-    def fit_all(texts, w, h, sizes):
-        return min(fit(t, w, h, sizes) for t in texts)
+    def fit_item(head, body, w, h, pairs):
+        for hs, bs in pairs:
+            h_lines = estimate_lines(head, w, hs)
+            b_lines = estimate_lines(body, w, bs)
+            total_h = (h_lines * hs * 1.2 + b_lines * bs * 1.22 + (6 if head and body else 0)) / 72
+            if total_h <= h:
+                return hs, bs
+        return pairs[-1]
 
-    # ---------- строительные блоки ----------
+    # ---------- базовые примитивы ----------
     def style_frame(tf, anchor=MSO_ANCHOR.TOP):
         tf.word_wrap = True
         tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
         tf.vertical_anchor = anchor
 
-    def put_text(tf, text, size, color, bold=False, align=PP_ALIGN.LEFT):
-        p = tf.paragraphs[0]
+    def add_para(tf, text, size, color, bold=False, align=PP_ALIGN.LEFT,
+                 space_after=0, line_spacing=1.18, first=False):
+        p = tf.paragraphs[0] if first else tf.add_paragraph()
         p.alignment = align
+        p.space_after = Pt(space_after)
+        p.line_spacing = line_spacing
         r = p.add_run()
         r.text = text
         r.font.name = FONT
@@ -193,151 +248,342 @@ def build_pptx(data):
         r.font.color.rgb = rgb(color)
 
     def text_box(slide, x, y, w, h, text, size, color, bold=False,
-                 anchor=MSO_ANCHOR.TOP, align=PP_ALIGN.LEFT):
+                 anchor=MSO_ANCHOR.TOP, align=PP_ALIGN.LEFT, line_spacing=1.18):
         tb = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
         style_frame(tb.text_frame, anchor)
-        put_text(tb.text_frame, text, size, color, bold, align)
+        add_para(tb.text_frame, text, size, color, bold, align, line_spacing=line_spacing, first=True)
         return tb
 
-    def shape(slide, kind, x, y, w, h, fill, radius=None):
+    def item_box(slide, x, y, w, h, head, body, head_size, body_size,
+                 head_color, body_color, anchor=MSO_ANCHOR.TOP, align=PP_ALIGN.LEFT):
+        tb = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+        style_frame(tb.text_frame, anchor)
+        first = True
+        if head:
+            add_para(
+                tb.text_frame, head, head_size, head_color, bold=True,
+                align=align, space_after=4 if body else 0, line_spacing=1.15, first=first
+            )
+            first = False
+        if body:
+            add_para(
+                tb.text_frame, body, body_size, body_color, bold=False,
+                align=align, space_after=0, line_spacing=1.2, first=first
+            )
+        return tb
+
+    def shape(slide, kind, x, y, w, h, fill, border=None, radius=None):
         s = slide.shapes.add_shape(kind, Inches(x), Inches(y), Inches(w), Inches(h))
-        style = s._element.find(qn("p:style"))  # убираем встроенные тени и контуры
+        style = s._element.find(qn("p:style"))
         if style is not None:
             s._element.remove(style)
         s.fill.solid()
         s.fill.fore_color.rgb = rgb(fill)
-        s.line.fill.background()
-        if radius is not None:
+        if border:
+            s.line.color.rgb = rgb(border)
+            s.line.width = Pt(1)
+        else:
+            s.line.fill.background()
+        if radius is not None and kind == MSO_SHAPE.ROUNDED_RECTANGLE:
             s.adjustments[0] = radius
         return s
 
-    def badge(slide, x, y, d, label, fill=PINK, size=16):
+    def badge(slide, x, y, d, label, fill, text_color="FFFFFF", size=14):
         c = shape(slide, MSO_SHAPE.OVAL, x, y, d, d, fill)
         style_frame(c.text_frame, MSO_ANCHOR.MIDDLE)
-        put_text(c.text_frame, str(label), size, "FFFFFF", True, PP_ALIGN.CENTER)
+        add_para(c.text_frame, str(label), size, text_color, bold=True, align=PP_ALIGN.CENTER, first=True)
 
     def background(slide, color):
         slide.background.fill.solid()
         slide.background.fill.fore_color.rgb = rgb(color)
 
-    def set_title(slide, text, x, w, color):
-        t = slide.shapes.title
-        t.left, t.top, t.width, t.height = Inches(x), Inches(0.6), Inches(w), Inches(1.0)
-        style_frame(t.text_frame, MSO_ANCHOR.MIDDLE)
-        put_text(t.text_frame, text, fit(text, w, 1.0, (36, 32, 28, 24)), color, True)
+    def normalize_items(sl):
+        raw = sl.get("items") or sl.get("bullets") or []
+        out = []
+        for entry in raw:
+            if isinstance(entry, dict):
+                head = str(entry.get("head", "")).strip()
+                text = str(entry.get("text", "")).strip()
+                val = str(entry.get("value", "")).strip()
+                side = str(entry.get("side", "")).strip().lower()
+                if head or text or val:
+                    out.append({"head": head, "text": text, "value": val, "side": side})
+            else:
+                s = str(entry).strip()
+                if not s:
+                    continue
+                if " — " in s and len(s.split(" — ", 1)[0]) <= 40:
+                    h, b = s.split(" — ", 1)
+                    out.append({"head": h.strip(), "text": b.strip(), "value": "", "side": ""})
+                elif ": " in s and len(s.split(": ", 1)[0]) <= 35:
+                    h, b = s.split(": ", 1)
+                    out.append({"head": h.strip(), "text": b.strip(), "value": "", "side": ""})
+                else:
+                    out.append({"head": "", "text": s, "value": "", "side": ""})
+        return out or [{"head": "Ключевой тезис", "text": "Основной материал по теме слайда.", "value": "", "side": ""}]
 
-    def footer(slide, deck_title, dark):
-        name = deck_title if len(deck_title) <= 60 else deck_title[:57].rstrip() + "…"
-        text_box(slide, MX, 6.95, 9, 0.3, f"NEUROX · {name}", 11,
-                 LAVENDER if dark else MUTED, True)
+    # ---------- шапка и подвал контентного слайда ----------
+    def draw_header_footer(slide, idx, total, title, deck_title, dark=False):
+        # верхняя акцентная линия
+        shape(slide, MSO_SHAPE.RECTANGLE, 0, 0, W, 0.07, T["accent"] if dark else T["primary"])
+        # номер слайда
+        pill = shape(
+            slide, MSO_SHAPE.ROUNDED_RECTANGLE, MX, 0.48, 0.68, 0.42,
+            T["accent"] if dark else T["primary"], radius=0.25
+        )
+        style_frame(pill.text_frame, MSO_ANCHOR.MIDDLE)
+        add_para(pill.text_frame, f"{idx:02d}", 14, "FFFFFF", bold=True, align=PP_ALIGN.CENTER, first=True)
 
-    # ---------- макеты содержимого ----------
-    def layout_callout(slide, bullets):
-        """Слева список, справа крупная карточка «Главное» с первым пунктом."""
-        key, rest = bullets[0], bullets[1:]
-        cx = 8.4
-        cw = W - MX - cx
-        shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, cx, TOP, cw, CH, CARD, 0.06)
-        text_box(slide, cx + 0.4, TOP + 0.4, cw - 0.8, 0.3, "ГЛАВНОЕ", 13, PINK, True)
-        kw, kh = cw - 0.8, CH - 1.3
-        text_box(slide, cx + 0.4, TOP + 0.95, kw, kh, key,
-                 fit(key, kw, kh, (30, 28, 26, 24, 22, 20, 18)), INK, True,
-                 anchor=MSO_ANCHOR.MIDDLE)
+        # заголовок
+        tx = MX + 0.88
+        tw = CW - 0.88
+        tsize = fit(title, tw, 0.85, (30, 27, 24, 21))
+        text_box(
+            slide, tx, 0.36, tw, 0.85, title, tsize,
+            "FFFFFF" if dark else T["ink"], bold=True, anchor=MSO_ANCHOR.MIDDLE
+        )
+        # тонкий разделитель под шапкой
+        shape(slide, MSO_SHAPE.RECTANGLE, MX, 1.42, CW, 0.015, T["dark_card"] if dark else T["border"])
 
-        lw = 6.9
-        row_h = min(1.5, CH / len(rest))
-        size = fit_all(rest, lw - 0.5, row_h - 0.2, (24, 22, 20, 18, 16, 14))
-        line_h = size * 1.2 / 72
-        y0 = TOP + (CH - len(rest) * row_h) / 2
-        for k, t in enumerate(rest):
-            y = y0 + k * row_h
-            shape(slide, MSO_SHAPE.OVAL, MX, y + (line_h - 0.22) / 2, 0.22, 0.22, PINK)
-            text_box(slide, MX + 0.45, y, lw - 0.45, row_h - 0.1, t, size, INK)
+        # футер
+        short_deck = deck_title if len(deck_title) <= 65 else deck_title[:62].rstrip() + "…"
+        f_color = T["light_muted"] if dark else T["muted"]
+        text_box(slide, MX, 6.96, 9.5, 0.3, f"NEUROX  ·  {short_deck}", 10, f_color, bold=False)
+        text_box(slide, W - MX - 1.5, 6.96, 1.5, 0.3, f"{idx} / {total}", 10, f_color, bold=True, align=PP_ALIGN.RIGHT)
 
-    def layout_cards(slide, bullets):
-        """Карточки с номерами: 3 пункта — в ряд, иначе в две колонки."""
-        n = len(bullets)
+    # ---------- 5 макетов содержимого ----------
+    def layout_cards(slide, items):
+        n = min(len(items), 6)
+        items = items[:n]
         cols = 3 if n == 3 else (1 if n == 1 else 2)
         rows = math.ceil(n / cols)
-        gap = 0.3
-        cw = (W - 2 * MX - (cols - 1) * gap) / cols
-        if rows == 1:
-            ch = {1: 2.6, 2: 2.4, 3: 3.2}[cols]
-        else:
-            ch = min(2.4, (CH - (rows - 1) * gap) / rows)
+        gap = 0.32
+        cw = (CW - (cols - 1) * gap) / cols
+        ch = min(3.7, CH) if rows == 1 else (CH - (rows - 1) * gap) / rows
         y0 = TOP + (CH - (rows * ch + (rows - 1) * gap)) / 2
-        horizontal = cols < 3  # номер слева от текста; в узких карточках — над текстом
-        if horizontal:
-            tw, th = cw - 1.4, ch - 0.5
-        else:
-            tw, th = cw - 0.6, ch - 1.35
-        size = fit_all(bullets, tw, th, (24, 22, 20, 18, 16, 14))
-        for k, t in enumerate(bullets):
+
+        pairs = [(18, 14), (16, 13), (15, 12), (14, 11)]
+        hs, bs = min(
+            fit_item(it["head"], it["text"], cw - 0.65, ch - 0.95, pairs)
+            for it in items
+        )
+
+        for k, it in enumerate(items):
             r, c = divmod(k, cols)
             x = MX + c * (cw + gap)
             y = y0 + r * (ch + gap)
-            shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, y, cw, ch, CARD, 0.06)
-            if horizontal:
-                badge(slide, x + 0.3, y + (ch - 0.55) / 2, 0.55, k + 1, VIOLET)
-                text_box(slide, x + 1.1, y + 0.25, tw, th, t, size, INK, anchor=MSO_ANCHOR.MIDDLE)
-            else:
-                badge(slide, x + 0.3, y + 0.3, 0.55, k + 1, VIOLET)
-                text_box(slide, x + 0.3, y + 1.05, tw, th, t, size, INK)
+            shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, y, cw, ch, T["card"], border=T["border"], radius=0.04)
+            # цветная полоска сверху карточки
+            shape(slide, MSO_SHAPE.RECTANGLE, x + 0.28, y + 0.24, 0.55, 0.07,
+                  T["primary"] if k % 2 == 0 else T["accent"])
+            item_box(
+                slide, x + 0.28, y + 0.45, cw - 0.56, ch - 0.65,
+                it["head"], it["text"], hs, bs, T["ink"], T["muted"]
+            )
 
-    def layout_closing(slide, bullets):
-        """Тёмный итоговый слайд: нумерованный список на всю ширину."""
-        k = len(bullets)
-        row_h = min(1.1, CH / k)
-        lw = W - 2 * MX - 0.9
-        size = fit_all(bullets, lw, row_h - 0.15, (26, 24, 22, 20, 18, 16, 14))
-        text_off = max(0.0, (0.55 - size * 1.2 / 72) / 2)
-        y0 = TOP + (CH - k * row_h) / 2
-        for j, t in enumerate(bullets):
-            y = y0 + j * row_h
-            badge(slide, MX, y + 0.05, 0.55, j + 1, PINK)
-            text_box(slide, MX + 0.9, y + 0.05 + text_off, lw, row_h - 0.15, t, size, "FFFFFF")
+    def layout_split(slide, items):
+        lead = items[0]
+        rest = items[1:5] or items[:1]
+
+        # левая акцентная карточка
+        lw = 4.45
+        shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, MX, TOP, lw, CH, T["dark"], radius=0.04)
+        shape(slide, MSO_SHAPE.RECTANGLE, MX + 0.38, TOP + 0.38, 0.7, 0.08, T["accent"])
+        text_box(slide, MX + 0.38, TOP + 0.58, lw - 0.76, 0.32, "КЛЮЧЕВОЙ ФОКУС", 11, T["accent"], bold=True)
+        lhs, lbs = fit_item(lead["head"], lead["text"], lw - 0.76, CH - 1.35, [(24, 16), (21, 15), (19, 14), (17, 13)])
+        item_box(
+            slide, MX + 0.38, TOP + 1.05, lw - 0.76, CH - 1.4,
+            lead["head"], lead["text"], lhs, lbs, "FFFFFF", T["light_muted"], anchor=MSO_ANCHOR.MIDDLE
+        )
+
+        # правый список плашек
+        rx = MX + lw + 0.35
+        rw = CW - lw - 0.35
+        gap = 0.22
+        row_h = min(1.45, (CH - (len(rest) - 1) * gap) / len(rest))
+        y0 = TOP + (CH - (len(rest) * row_h + (len(rest) - 1) * gap)) / 2
+        hs, bs = min(fit_item(it["head"], it["text"], rw - 0.65, row_h - 0.3, [(17, 13.5), (15, 12.5), (14, 11.5)]) for it in rest)
+
+        for k, it in enumerate(rest):
+            y = y0 + k * (row_h + gap)
+            shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, rx, y, rw, row_h, T["card"], border=T["border"], radius=0.04)
+            shape(slide, MSO_SHAPE.RECTANGLE, rx + 0.22, y + 0.24, 0.08, row_h - 0.48,
+                  T["primary"] if k % 2 == 0 else T["accent"])
+            item_box(
+                slide, rx + 0.46, y + 0.16, rw - 0.66, row_h - 0.32,
+                it["head"], it["text"], hs, bs, T["ink"], T["muted"], anchor=MSO_ANCHOR.MIDDLE
+            )
+
+    def layout_stats(slide, items):
+        items = items[:4]
+        n = len(items)
+        gap = 0.3
+        cw = (CW - (n - 1) * gap) / n
+        ch = 4.2
+        y0 = TOP + (CH - ch) / 2
+
+        hs, bs = min(fit_item(it["head"], it["text"], cw - 0.5, ch - 1.85, [(17, 13.5), (15, 12.5), (14, 11.5)]) for it in items)
+        for k, it in enumerate(items):
+            x = MX + k * (cw + gap)
+            color = T["primary"] if k % 2 == 0 else T["accent"]
+            shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, y0, cw, ch, T["card"], border=T["border"], radius=0.04)
+            shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x + 0.25, y0 + 0.25, cw - 0.5, 1.15, T["tint"], radius=0.06)
+
+            val = it["value"] or f"0{k + 1}"
+            vsize = fit(val, cw - 0.7, 0.95, (34, 28, 24, 20))
+            text_box(
+                slide, x + 0.35, y0 + 0.33, cw - 0.7, 0.98, val, vsize,
+                color, bold=True, anchor=MSO_ANCHOR.MIDDLE, align=PP_ALIGN.CENTER
+            )
+            item_box(
+                slide, x + 0.28, y0 + 1.62, cw - 0.56, ch - 1.85,
+                it["head"], it["text"], hs, bs, T["ink"], T["muted"]
+            )
+
+    def layout_compare(slide, sl, items):
+        left_title = str(sl.get("left_title", "")).strip() or "Аспект А"
+        right_title = str(sl.get("right_title", "")).strip() or "Аспект Б"
+
+        left_items = [it for it in items if it["side"] == "left"]
+        right_items = [it for it in items if it["side"] == "right"]
+        if not left_items or not right_items:
+            mid = max(1, len(items) // 2)
+            left_items, right_items = items[:mid], items[mid:] or items[:1]
+
+        gap = 0.38
+        cw = (CW - gap) / 2
+        cols_data = [
+            (MX, left_title, left_items[:3], T["primary"]),
+            (MX + cw + gap, right_title, right_items[:3], T["accent"]),
+        ]
+
+        for cx, col_title, col_items, color in cols_data:
+            shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, cx, TOP, cw, CH, T["card"], border=T["border"], radius=0.04)
+            hdr = shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, cx + 0.22, TOP + 0.22, cw - 0.44, 0.58, color, radius=0.08)
+            style_frame(hdr.text_frame, MSO_ANCHOR.MIDDLE)
+            ct_size = fit(col_title, cw - 0.65, 0.52, (16, 14, 13))
+            add_para(hdr.text_frame, col_title, ct_size, "FFFFFF", bold=True, align=PP_ALIGN.CENTER, first=True)
+
+            avail_h = CH - 1.05
+            row_h = avail_h / len(col_items)
+            hs, bs = min(fit_item(it["head"], it["text"], cw - 0.6, row_h - 0.22, [(16, 13), (15, 12), (13.5, 11)]) for it in col_items)
+            for j, it in enumerate(col_items):
+                ry = TOP + 0.95 + j * row_h
+                if j > 0:
+                    shape(slide, MSO_SHAPE.RECTANGLE, cx + 0.28, ry - 0.04, cw - 0.56, 0.012, T["border"])
+                item_box(
+                    slide, cx + 0.28, ry + 0.06, cw - 0.56, row_h - 0.16,
+                    it["head"], it["text"], hs, bs, T["ink"], T["muted"], anchor=MSO_ANCHOR.MIDDLE
+                )
+
+    def layout_steps(slide, items):
+        items = items[:5]
+        n = len(items)
+        gap = 0.24
+        cw = (CW - (n - 1) * gap) / n
+        line_y = TOP + 0.34
+        # соединительная линия этапов
+        if n > 1:
+            shape(slide, MSO_SHAPE.RECTANGLE, MX + cw / 2, line_y, CW - cw, 0.04, T["border"])
+
+        card_y = TOP + 0.9
+        card_h = CH - 0.95
+        hs, bs = min(fit_item(it["head"], it["text"], cw - 0.44, card_h - 0.4, [(16, 13), (14.5, 12), (13, 11)]) for it in items)
+
+        for k, it in enumerate(items):
+            x = MX + k * (cw + gap)
+            color = T["primary"] if k % 2 == 0 else T["accent"]
+            badge(slide, x + cw / 2 - 0.32, TOP + 0.02, 0.64, f"{k + 1}", color, size=15)
+            shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, card_y, cw, card_h, T["card"], border=T["border"], radius=0.04)
+            item_box(
+                slide, x + 0.22, card_y + 0.22, cw - 0.44, card_h - 0.44,
+                it["head"], it["text"], hs, bs, T["ink"], T["muted"]
+            )
+
+    def layout_closing(slide, items):
+        items = items[:4]
+        n = len(items)
+        cols = 2 if n >= 2 else 1
+        rows = math.ceil(n / cols)
+        gap = 0.3
+        cw = (CW - (cols - 1) * gap) / cols
+        ch = min(2.3, (CH - (rows - 1) * gap) / rows)
+        y0 = TOP + (CH - (rows * ch + (rows - 1) * gap)) / 2
+        hs, bs = min(fit_item(it["head"], it["text"], cw - 1.15, ch - 0.4, [(17, 13.5), (15.5, 12.5), (14, 11.5)]) for it in items)
+
+        for k, it in enumerate(items):
+            r, c = divmod(k, cols)
+            x = MX + c * (cw + gap)
+            y = y0 + r * (ch + gap)
+            shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, y, cw, ch, T["dark_card"], radius=0.04)
+            badge(slide, x + 0.28, y + (ch - 0.52) / 2, 0.52, k + 1, T["accent"], size=14)
+            item_box(
+                slide, x + 0.98, y + 0.2, cw - 1.22, ch - 0.4,
+                it["head"], it["text"], hs, bs, "FFFFFF", T["light_muted"], anchor=MSO_ANCHOR.MIDDLE
+            )
 
     # ---------- сборка презентации ----------
     prs = Presentation()
     prs.slide_width, prs.slide_height = Inches(W), Inches(H)
-    deck_title = str(data["title"]).strip()
+    deck_title = str(data.get("title", "Учебная презентация")).strip()
+    subtitle = str(data.get("subtitle", "")).strip() or "Структурированный конспект и ключевые выводы"
     prs.core_properties.title = deck_title
     prs.core_properties.author = "NEUROX"
 
-    # титульный слайд
-    s = prs.slides.add_slide(prs.slide_layouts[0])
-    background(s, DARK)
-    shape(s, MSO_SHAPE.OVAL, 8.1, 0.9, 5.2, 5.2, PINK)
-    shape(s, MSO_SHAPE.OVAL, 6.9, 4.1, 2.8, 2.8, VIOLET)
-    text_box(s, 0.9, 1.9, 6.0, 0.4, "NEUROX · УЧЕБНАЯ ПРЕЗЕНТАЦИЯ", 14, PINK, True)
-    t = s.shapes.title
-    t.left, t.top, t.width, t.height = Inches(0.9), Inches(2.5), Inches(6.0), Inches(2.6)
-    style_frame(t.text_frame)
-    put_text(t.text_frame, deck_title, fit(deck_title, 6.0, 2.6, (54, 48, 44, 40, 36)), "FFFFFF", True)
-    sub = s.placeholders[1]
-    sub.left, sub.top, sub.width, sub.height = Inches(0.9), Inches(5.4), Inches(6.0), Inches(0.6)
-    style_frame(sub.text_frame)
-    put_text(sub.text_frame, "Создано в NEUROX", 20, LAVENDER)
+    # 1. Титульный слайд (пустой макет без стандартных заглушек PowerPoint)
+    cover = prs.slides.add_slide(prs.slide_layouts[6])
+    background(cover, T["dark"])
+    # геометрический декор справа
+    shape(cover, MSO_SHAPE.RECTANGLE, 9.55, 0, 3.783, H, T["dark_card"])
+    shape(cover, MSO_SHAPE.RECTANGLE, 9.55, 0, 0.12, H, T["primary"])
+    shape(cover, MSO_SHAPE.ROUNDED_RECTANGLE, 10.15, 1.35, 2.55, 1.45, T["primary"], radius=0.08)
+    shape(cover, MSO_SHAPE.ROUNDED_RECTANGLE, 10.15, 3.1, 2.55, 1.45, T["accent"], radius=0.08)
+    shape(cover, MSO_SHAPE.ROUNDED_RECTANGLE, 10.15, 4.85, 2.55, 1.3, T["dark"], radius=0.08)
 
-    # слайды с содержимым
-    slides = data["slides"]
+    # плашка сверху
+    tag = shape(cover, MSO_SHAPE.ROUNDED_RECTANGLE, 0.85, 1.25, 3.35, 0.42, T["dark_card"], radius=0.25)
+    style_frame(tag.text_frame, MSO_ANCHOR.MIDDLE)
+    add_para(tag.text_frame, "NEUROX  ·  УЧЕБНЫЙ МАТЕРИАЛ", 11, T["accent"], bold=True, align=PP_ALIGN.CENTER, first=True)
+
+    # заголовок и подзаголовок
+    title_size = fit(deck_title, 8.1, 2.5, (46, 40, 36, 32, 28))
+    text_box(cover, 0.85, 1.95, 8.1, 2.5, deck_title, title_size, "FFFFFF", bold=True, anchor=MSO_ANCHOR.MIDDLE)
+    shape(cover, MSO_SHAPE.RECTANGLE, 0.85, 4.68, 1.4, 0.07, T["accent"])
+    sub_size = fit(subtitle, 8.0, 1.1, (19, 17, 15))
+    text_box(cover, 0.85, 4.95, 8.0, 1.1, subtitle, sub_size, T["light_muted"], bold=False)
+
+    # 2. Контентные слайды
+    slides = [s for s in (data.get("slides") or []) if isinstance(s, dict)]
+    total_slides = len(slides) + 1
+    fallback_cycle = ["split", "cards", "stats", "compare", "steps"]
+
     for i, sl in enumerate(slides, 1):
-        title = str(sl.get("title", "")).strip().rstrip(".")
-        bullets = [str(b).strip() for b in sl.get("bullets", []) if str(b).strip()] or [" "]
+        slide_num = i + 1
+        title = str(sl.get("title", f"Раздел {i}")).strip().rstrip(".")
+        items = normalize_items(sl)
         is_last = i == len(slides) and len(slides) >= 3
 
-        slide = prs.slides.add_slide(prs.slide_layouts[5])
-        background(slide, DARK if is_last else "FFFFFF")
-        badge(slide, MX, 0.75, 0.7, f"{i + 1:02d}", PINK, 18)
-        set_title(slide, title, MX + 0.95, W - 2 * MX - 0.95, "FFFFFF" if is_last else DARK)
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        background(slide, T["dark"] if is_last else T["bg"])
+        draw_header_footer(slide, slide_num, total_slides, title, deck_title, dark=is_last)
 
         if is_last:
-            layout_closing(slide, bullets)
-        elif i % 2 == 1 and len(bullets) >= 3:
-            layout_callout(slide, bullets)
+            layout_closing(slide, items)
         else:
-            layout_cards(slide, bullets)
-        footer(slide, deck_title, is_last)
+            kind = str(sl.get("layout", "")).lower().strip()
+            if kind not in fallback_cycle:
+                kind = fallback_cycle[(i - 1) % len(fallback_cycle)]
+
+            if kind == "split" and len(items) >= 2:
+                layout_split(slide, items)
+            elif kind == "stats":
+                layout_stats(slide, items)
+            elif kind == "compare" and len(items) >= 2:
+                layout_compare(slide, sl, items)
+            elif kind == "steps" and len(items) >= 2:
+                layout_steps(slide, items)
+            else:
+                layout_cards(slide, items)
 
     buf = io.BytesIO()
     prs.save(buf)
@@ -347,11 +593,28 @@ def build_pptx(data):
 def make_presentation(client, topic):
     prompt = (
         f"Составь учебную презентацию на тему: {topic}\n"
-        "Верни ТОЛЬКО JSON такого вида:\n"
-        '{"title": "название", "slides": [{"title": "заголовок слайда", '
-        '"bullets": ["короткий пункт", "короткий пункт"]}]}\n'
-        "6–8 слайдов, на каждом 3–5 коротких пунктов (не длиннее 12 слов каждый). "
-        "Язык презентации — язык темы."
+        "Верни ТОЛЬКО валидный JSON по схеме:\n"
+        "{\n"
+        '  "title": "яркий заголовок презентации",\n'
+        '  "subtitle": "краткий подзаголовок в 1 предложение",\n'
+        '  "theme": "tech | nature | history | royal | crimson",\n'
+        '  "slides": [\n'
+        "    {\n"
+        '      "title": "заголовок слайда",\n'
+        '      "layout": "split | cards | stats | compare | steps",\n'
+        '      "left_title": "только для compare: заголовок левой колонки",\n'
+        '      "right_title": "только для compare: заголовок правой колонки",\n'
+        '      "items": [\n'
+        '        {"head": "жирный тезис (2-4 слова)", "text": "пояснение до 12 слов", "value": "число/дата только для stats", "side": "left или right только для compare"}\n'
+        "      ]\n"
+        "    }\n"
+        "  ]\n"
+        "}\n"
+        "Правила:\n"
+        "1. Выбери theme строго под предмет (tech — IT/физика/математика, nature — биология/химия/экология, history — история/литература/искусство, crimson — экономика/право, royal — универсальная).\n"
+        "2. Сделай 6–8 слайдов. Чередуй layout, чтобы соседние слайды не повторялись.\n"
+        "3. На каждом слайде 3–4 пункта в items. Последний слайд сделай итоговым (главные выводы).\n"
+        "4. Язык презентации — язык темы."
     )
     raw = generate_answer(
         client,
