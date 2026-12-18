@@ -15,7 +15,7 @@ logger = logging.getLogger("neurox")
 # ---------- Настройки ----------
 
 # Основная модель + запасная на случай перегрузки или недоступности
-MODELS = ["gemini-4-hydrogen", "gemini-3.7-flash"]
+MODELS = ["gemini-3.8-flash", "gemini-3.7-flash"]
 
 TIMEOUT_MS = 90_000            # таймаут одного запроса к API
 MAX_ATTEMPTS = 3               # попыток на модель при временных ошибках сервера
